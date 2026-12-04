@@ -6,6 +6,7 @@ end
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local HS = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
 local player = Players.LocalPlayer
 
 --------------------------------------------------
@@ -21,6 +22,15 @@ local generation = 0
 local controls = {}
 local lastMessages = {}
 local rebirthBusy = false
+local activeTween
+local movementGeneration = 0
+local function cancelMovement()
+    movementGeneration += 1
+    if activeTween then
+        activeTween:Cancel()
+        activeTween = nil
+    end
+end
 
 local Config = {
     Master = false,
@@ -53,7 +63,12 @@ local Config = {
     EggReserve = 1,
     MinimumWins = 0,
     RebirthLimit = 0,
-    Debug = true
+    Debug = true,
+    TweenX = 3943.7548828125,
+    TweenY = 5.100954532623291,
+    TweenZ = 1943.8741455078125,
+    StraightDuration = 10,
+    SidewaysDuration = 0.15
 }
 
 local State = {
@@ -91,6 +106,7 @@ local automationKeys = {
 }
 
 local function stopAll()
+    cancelMovement()
     generation += 1
 
     for _, key in ipairs(automationKeys) do
@@ -894,6 +910,62 @@ end
 --------------------------------------------------
 
 local originalPosition
+local originalCharacter
+
+player.CharacterRemoving:Connect(function(character)
+    if not running then return end
+    cancelMovement()
+    if originalCharacter == character then
+        originalPosition = nil
+        originalCharacter = nil
+    end
+end)
+
+local function rememberPosition(character)
+    if originalCharacter ~= character or not originalPosition then
+        originalCharacter = character
+        originalPosition = character:GetPivot()
+    end
+end
+
+local function customTween()
+    if not running then return end
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then note("Teleport", "Character unavailable"); return end
+    cancelMovement()
+    rememberPosition(character)
+    local token = movementGeneration
+    local target = Vector3.new(Config.TweenX, Config.TweenY, Config.TweenZ)
+    local waypoint = Vector3.new(root.Position.X, target.Y, target.Z)
+    local straight, sideways = Config.StraightDuration, Config.SidewaysDuration
+    local function validMovement()
+        return running and token == movementGeneration and player.Character == character and root.Parent == character
+    end
+    local function move(position, duration)
+        if not validMovement() then return false end
+        local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = CFrame.new(position)})
+        activeTween = tween
+        tween:Play()
+        local result = tween.Completed:Wait()
+        if activeTween == tween then activeTween = nil end
+        tween:Destroy()
+        return result == Enum.PlaybackState.Completed and validMovement()
+    end
+    task.spawn(function()
+        local ok, err = pcall(function()
+            note("Teleport", "Moving straight")
+            if move(waypoint, straight) then
+                note("Teleport", "Moving sideways")
+                if move(target, sideways) then note("Teleport", "Tween completed") end
+            end
+        end)
+        if not ok and token == movementGeneration then
+            cancelMovement()
+            note("Teleport", tostring(err))
+        end
+    end)
+end
 
 local WinPosition = CFrame.new(
     -57.0746955871582,
@@ -909,9 +981,9 @@ local function teleportToWin()
         return
     end
 
-    if not originalPosition then
-        originalPosition = character:GetPivot()
-    end
+    if not running then return end
+    cancelMovement()
+    rememberPosition(character)
 
     character:PivotTo(WinPosition)
 
@@ -921,9 +993,12 @@ end
 local function returnToOriginal()
     local character = player.Character
 
-    if character and originalPosition then
+    if not running then return end
+    cancelMovement()
+    if character and originalPosition and originalCharacter == character then
         character:PivotTo(originalPosition)
         originalPosition = nil
+        originalCharacter = nil
 
         note("Teleport", "Returned to original position")
     end
@@ -939,7 +1014,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click | V3",
+    subtitle = "+1 Power Per Click | V4",
     sidebarLayout = true
 })
 
@@ -1205,6 +1280,46 @@ toggle(rewards, "Auto Use Potions", "Potions")
 --------------------------------------------------
 -- TELEPORT
 --------------------------------------------------
+
+local function tweenInput(name, key, positive)
+    local ok, err = pcall(function()
+        teleport:CreateInput({
+            name = name,
+            currentValue = tostring(Config[key]),
+            placeholderText = tostring(Config[key]),
+            removeTextAfterFocusLost = false,
+            callback = function(v)
+                local n = tonumber(v)
+                if not n or n ~= n or math.abs(n) == math.huge or (positive and n <= 0) then
+                    note("Teleport", "Invalid " .. name .. "; previous value retained")
+                    return
+                end
+                Config[key] = n
+                note("Teleport", name .. " = " .. tostring(n))
+            end
+        })
+    end)
+    if not ok then warn("[NEXUS] Input unavailable:", name, err) end
+end
+
+tweenInput("X Coordinate", "TweenX", false)
+tweenInput("Y Coordinate", "TweenY", false)
+tweenInput("Z Coordinate", "TweenZ", false)
+tweenInput("Straight Duration (seconds)", "StraightDuration", true)
+tweenInput("Sideways Duration (seconds)", "SidewaysDuration", true)
+
+teleport:CreateButton({
+    name = "Start Custom Tween",
+    callback = customTween
+})
+
+teleport:CreateButton({
+    name = "Cancel Movement",
+    callback = function()
+        cancelMovement()
+        note("Teleport", "Movement cancelled")
+    end
+})
 
 teleport:CreateButton({
     name = "Teleport to Win Position",
@@ -1495,7 +1610,7 @@ _G.NEXUS_POWERCLICK = {
 }
 
 print("================================")
-print("[NEXUS] Power Per Click V3 loaded")
+print("[NEXUS] Power Per Click V4 loaded")
 print("[NEXUS] Fast Rebirth: 150ms")
 print("[NEXUS] World Detection: 1 second")
 print("[NEXUS] World 1 Cave Supported")
