@@ -93,9 +93,12 @@ local State = {
 }
 
 local CaveRemotes = {
-    [1] = "CaveHitEvent",
-    [2] = "CaveHitEvent2"
+    [1] = "CaveHitEvent"
 }
+
+for world = 2, 15 do
+    CaveRemotes[world] = "CaveHitEvent" .. tostring(world)
+end
 
 local automationKeys = {
     "Master",
@@ -1029,7 +1032,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click | V6",
+    subtitle = "+1 Power Per Click | V7",
     sidebarLayout = true
 })
 
@@ -1487,8 +1490,6 @@ settings:CreateButton({
     callback = function()
         local names = {
             "ClickTrainEvent",
-            "CaveHitEvent",
-            "CaveHitEvent2",
             "UpgradeFunction",
             "RebirthFunction",
             "PetFunction",
@@ -1497,6 +1498,10 @@ settings:CreateButton({
             "PotionFunction",
             "WorldTeleportRemote"
         }
+
+        for world = 1, 15 do
+            table.insert(names, CaveRemotes[world])
+        end
 
         for _, name in ipairs(names) do
             local remote = RS:FindFirstChild(name)
@@ -1691,11 +1696,10 @@ _G.NEXUS_POWERCLICK = {
 }
 
 print("================================")
-print("[NEXUS] Power Per Click V6 loaded")
+print("[NEXUS] Power Per Click V7 loaded")
 print("[NEXUS] Fast Rebirth: 150ms")
 print("[NEXUS] World Detection: 1 second")
-print("[NEXUS] World 1 Cave Supported")
-print("[NEXUS] World 2 Cave Supported")
+print("[NEXUS] Cave mapping: Worlds 1-15 (remote availability checked at runtime)")
 print("[NEXUS] Automation disabled")
 print("[NEXUS] Ready")
 print("================================")
