@@ -1029,7 +1029,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click | V5",
+    subtitle = "+1 Power Per Click | V6",
     sidebarLayout = true
 })
 
@@ -1296,9 +1296,11 @@ toggle(rewards, "Auto Use Potions", "Potions")
 -- TELEPORT
 --------------------------------------------------
 
+local tweenInputs = {}
+
 local function tweenInput(name, key, positive)
     local ok, err = pcall(function()
-        teleport:CreateInput({
+        tweenInputs[key] = teleport:CreateInput({
             name = name,
             currentValue = tostring(Config[key]),
             placeholderText = tostring(Config[key]),
@@ -1316,6 +1318,41 @@ local function tweenInput(name, key, positive)
     end)
     if not ok then warn("[NEXUS] Input unavailable:", name, err) end
 end
+
+teleport:CreateButton({
+    name = "Use Current Position",
+    callback = function()
+        if not running then return end
+        local character = player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not root then
+            note("Teleport", "Character unavailable")
+            return
+        end
+        local position = root.Position
+        local coordinates = {
+            TweenX = position.X,
+            TweenY = position.Y,
+            TweenZ = position.Z
+        }
+        local updated = true
+        for key, number in pairs(coordinates) do
+            Config[key] = number
+            local control = tweenInputs[key]
+            local ok = pcall(function()
+                assert(control, "Input unavailable")
+                control:Set(string.format("%.17g", number))
+            end)
+            if not ok then updated = false end
+        end
+        print(string.format("[NEXUS] Current XYZ: %.17g, %.17g, %.17g", position.X, position.Y, position.Z))
+        if updated then
+            note("Teleport", "Current position captured")
+        else
+            note("Teleport", "Coordinates captured; input display update unavailable")
+        end
+    end
+})
 
 loopControl = teleport:CreateToggle({
     name = "Auto Tween Loop",
@@ -1654,7 +1691,7 @@ _G.NEXUS_POWERCLICK = {
 }
 
 print("================================")
-print("[NEXUS] Power Per Click V5 loaded")
+print("[NEXUS] Power Per Click V6 loaded")
 print("[NEXUS] Fast Rebirth: 150ms")
 print("[NEXUS] World Detection: 1 second")
 print("[NEXUS] World 1 Cave Supported")
