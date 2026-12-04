@@ -23,9 +23,14 @@ local controls = {}
 local lastMessages = {}
 local rebirthBusy = false
 local activeTween
+local tweenLoop = false
+local loopGeneration = 0
+local loopControl
+local movementBusy = false
 local movementGeneration = 0
 local function cancelMovement()
     movementGeneration += 1
+    movementBusy = false
     if activeTween then
         activeTween:Cancel()
         activeTween = nil
@@ -68,7 +73,8 @@ local Config = {
     TweenY = 5.100954532623291,
     TweenZ = 1943.8741455078125,
     StraightDuration = 10,
-    SidewaysDuration = 0.15
+    SidewaysDuration = 0.15,
+    TweenLoopDelay = 1
 }
 
 local State = {
@@ -105,8 +111,15 @@ local automationKeys = {
     "Potions"
 }
 
-local function stopAll()
+local function stopTweenLoop()
+    tweenLoop = false
+    loopGeneration += 1
     cancelMovement()
+    if loopControl then pcall(function() loopControl:Set(false) end) end
+end
+
+local function stopAll()
+    stopTweenLoop()
     generation += 1
 
     for _, key in ipairs(automationKeys) do
@@ -936,6 +949,7 @@ local function customTween()
     cancelMovement()
     rememberPosition(character)
     local token = movementGeneration
+    movementBusy = true
     local target = Vector3.new(Config.TweenX, Config.TweenY, Config.TweenZ)
     local waypoint = Vector3.new(root.Position.X, target.Y, target.Z)
     local straight, sideways = Config.StraightDuration, Config.SidewaysDuration
@@ -960,6 +974,7 @@ local function customTween()
                 if move(target, sideways) then note("Teleport", "Tween completed") end
             end
         end)
+        if token == movementGeneration then movementBusy = false end
         if not ok and token == movementGeneration then
             cancelMovement()
             note("Teleport", tostring(err))
@@ -982,7 +997,7 @@ local function teleportToWin()
     end
 
     if not running then return end
-    cancelMovement()
+    stopTweenLoop()
     rememberPosition(character)
 
     character:PivotTo(WinPosition)
@@ -994,7 +1009,7 @@ local function returnToOriginal()
     local character = player.Character
 
     if not running then return end
-    cancelMovement()
+    stopTweenLoop()
     if character and originalPosition and originalCharacter == character then
         character:PivotTo(originalPosition)
         originalPosition = nil
@@ -1014,7 +1029,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click | V4",
+    subtitle = "+1 Power Per Click | V5",
     sidebarLayout = true
 })
 
@@ -1302,21 +1317,50 @@ local function tweenInput(name, key, positive)
     if not ok then warn("[NEXUS] Input unavailable:", name, err) end
 end
 
+loopControl = teleport:CreateToggle({
+    name = "Auto Tween Loop",
+    currentValue = false,
+    callback = function(v)
+        if not v then
+            tweenLoop = false
+            loopGeneration += 1
+            cancelMovement()
+            return
+        end
+        if not running or tweenLoop then return end
+        tweenLoop = true
+        loopGeneration += 1
+        local token = loopGeneration
+        task.spawn(function()
+            while running and tweenLoop and token == loopGeneration do
+                if not movementBusy then customTween() end
+                repeat task.wait(0.05) until not movementBusy or not running or token ~= loopGeneration
+                local deadline = os.clock() + Config.TweenLoopDelay
+                while running and tweenLoop and token == loopGeneration and os.clock() < deadline do task.wait(0.05) end
+            end
+        end)
+    end
+})
+
 tweenInput("X Coordinate", "TweenX", false)
 tweenInput("Y Coordinate", "TweenY", false)
 tweenInput("Z Coordinate", "TweenZ", false)
 tweenInput("Straight Duration (seconds)", "StraightDuration", true)
 tweenInput("Sideways Duration (seconds)", "SidewaysDuration", true)
+tweenInput("Loop Delay (seconds)", "TweenLoopDelay", true)
 
 teleport:CreateButton({
     name = "Start Custom Tween",
-    callback = customTween
+    callback = function()
+        stopTweenLoop()
+        customTween()
+    end
 })
 
 teleport:CreateButton({
     name = "Cancel Movement",
     callback = function()
-        cancelMovement()
+        stopTweenLoop()
         note("Teleport", "Movement cancelled")
     end
 })
@@ -1610,7 +1654,7 @@ _G.NEXUS_POWERCLICK = {
 }
 
 print("================================")
-print("[NEXUS] Power Per Click V4 loaded")
+print("[NEXUS] Power Per Click V5 loaded")
 print("[NEXUS] Fast Rebirth: 150ms")
 print("[NEXUS] World Detection: 1 second")
 print("[NEXUS] World 1 Cave Supported")
