@@ -1,10 +1,15 @@
 local BASE_URL =
-    "https://raw.githubusercontent.com/Sorvexis94/NexusHub/main/"
+    "https://github.com/Sorvexis94/NexusHub/raw/refs/heads/main/"
 
 local Games = {
     [10098095975] = {
         Name = "+1 Strength Per Click",
         File = "Games/10098095975.lua"
+    },
+
+    [10485201326] = {
+        Name = "+1 Power Per Click",
+        File = "Games/10485201326.lua"
     }
 }
 
