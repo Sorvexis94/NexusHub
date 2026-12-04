@@ -20,6 +20,7 @@ local running = true
 local generation = 0
 local controls = {}
 local lastMessages = {}
+local rebirthBusy = false
 
 local Config = {
     Master = false,
@@ -45,7 +46,10 @@ local Config = {
 
     TrainInterval = 0.1,
     CaveInterval = 0.25,
+    RebirthInterval = 0.15,
+    WorldInterval = 1,
     SpendInterval = 5,
+
     EggReserve = 1,
     MinimumWins = 0,
     RebirthLimit = 0,
@@ -58,12 +62,18 @@ local State = {
     Level = 0,
     Rebirths = 0,
     World = 1,
+    WorldReady = false,
     Wall = 1,
     Sword = 1,
     Activity = "Idle",
     LastAction = "Ready",
     CanRebirth = false,
     NextRequirement = 0
+}
+
+local CaveRemotes = {
+    [1] = "CaveHitEvent",
+    [2] = "CaveHitEvent2"
 }
 
 local automationKeys = {
@@ -107,6 +117,7 @@ end
 
 local function note(feature, message)
     message = tostring(message)
+
     State.LastAction = feature .. ": " .. message
 
     if lastMessages[feature] ~= message then
@@ -199,6 +210,10 @@ local function value(name, default)
     return default
 end
 
+--------------------------------------------------
+-- PLAYER STATE
+--------------------------------------------------
+
 local function refresh()
     State.Strength = value("Strength", State.Strength)
     State.Wins = value("Wins", State.Wins)
@@ -248,12 +263,31 @@ local function refreshWorld()
         "GetState"
     )
 
-    if type(state) == "table" then
+    if type(state) == "table" and tonumber(state.world) then
+        local previousWorld = State.World
+
         State.World = tonumber(state.world)
-            or State.World
+        State.WorldReady = true
 
         State.Rebirths = tonumber(state.rebirths)
             or State.Rebirths
+
+        if previousWorld ~= State.World then
+            note(
+                "World",
+                "Changed to World " .. State.World
+            )
+
+            local remoteName = CaveRemotes[State.World]
+
+            if remoteName then
+                note("Cave", "Selected " .. remoteName)
+            else
+                note("Cave", "World not supported yet")
+            end
+        end
+    else
+        State.WorldReady = false
     end
 
     return state
@@ -290,7 +324,7 @@ local function canSpend(cost, wins)
 end
 
 --------------------------------------------------
--- AUTO UPGRADE
+-- AUTO UPGRADES
 --------------------------------------------------
 
 local UpgradeRules = {
@@ -337,7 +371,7 @@ local UpgradeRules = {
 
 local function buyUpgrades(token)
     for _ = 1, 8 do
-        if not valid(token, "Upgrades") then
+        if not valid(token, "Upgrades") or rebirthBusy then
             return
         end
 
@@ -347,7 +381,7 @@ local function buyUpgrades(token)
         )
 
         if type(reply) ~= "table" then
-            note("Upgrades", "Unable to read upgrade state")
+            note("Upgrades", "Unable to read state")
             return
         end
 
@@ -357,7 +391,6 @@ local function buyUpgrades(token)
         State.Wins = wins
 
         if type(state.upgrades) ~= "table" then
-            note("Upgrades", "Upgrade list missing")
             return
         end
 
@@ -403,14 +436,14 @@ local function buyUpgrades(token)
                 "Upgrades",
                 "Waiting. Wins: "
                     .. tostring(wins)
-                    .. " | Cheapest selected upgrade: "
+                    .. " | Cheapest: "
                     .. tostring(cheapest or "None")
             )
 
             return
         end
 
-        if not valid(token, "Upgrades") then
+        if not valid(token, "Upgrades") or rebirthBusy then
             return
         end
 
@@ -463,20 +496,20 @@ local function buyUpgrades(token)
 end
 
 --------------------------------------------------
--- AUTO REBIRTH
+-- FAST AUTO REBIRTH
 --------------------------------------------------
 
-local rebirthBusy = false
+local nextRebirthAttempt = 0
 
 local function rebirth(token)
-    if rebirthBusy then
+    if rebirthBusy or os.clock() < nextRebirthAttempt then
         return
     end
 
     local state = refreshRebirth()
 
     if not state then
-        note("Rebirth", "Unable to read state")
+        nextRebirthAttempt = os.clock() + 1
         return
     end
 
@@ -511,23 +544,42 @@ local function rebirth(token)
             "Rebirth"
         )
 
-        task.wait(1)
+        local confirmed = false
 
-        local after = refreshRebirth()
+        -- Check quickly, but allow extra time
+        -- for the server to confirm completion.
 
-        if after
-            and (tonumber(after.Rebirths) or 0) > before
-        then
-            note(
-                "Rebirth",
-                "Success! Rebirths: "
-                    .. tostring(after.Rebirths)
-            )
-        else
+        for _ = 1, 8 do
+            task.wait(0.25)
+
+            if not running then
+                break
+            end
+
+            local after = refreshRebirth()
+
+            if after
+                and (tonumber(after.Rebirths) or 0) > before
+            then
+                confirmed = true
+
+                note(
+                    "Rebirth",
+                    "Success! Rebirths: "
+                        .. tostring(after.Rebirths)
+                )
+
+                break
+            end
+        end
+
+        if not confirmed then
             note(
                 "Rebirth",
                 "Not confirmed: " .. encode(result)
             )
+
+            nextRebirthAttempt = os.clock() + 2
         end
     end)
 
@@ -535,6 +587,7 @@ local function rebirth(token)
 
     if not ok then
         note("Rebirth", tostring(err))
+        nextRebirthAttempt = os.clock() + 2
     end
 end
 
@@ -611,7 +664,7 @@ local function hatchEgg(token)
         return
     end
 
-    if not valid(token, "Hatch") then
+    if not valid(token, "Hatch") or rebirthBusy then
         return
     end
 
@@ -622,9 +675,7 @@ local function hatchEgg(token)
         1
     )
 
-    if type(result) == "table"
-        and result.success
-    then
+    if type(result) == "table" and result.success then
         note(
             "Hatch",
             "Hatched " .. tostring(bestName)
@@ -652,7 +703,11 @@ local function mergePets(token)
             "ClaimMerge"
         )
 
-        note("Merge", "Claim response: " .. encode(result))
+        note(
+            "Merge",
+            "Claim response: " .. encode(result)
+        )
+
         return
     end
 
@@ -745,9 +800,7 @@ local function claimSpins(token)
             "Spin"
         )
 
-        if type(result) == "table"
-            and result.ok
-        then
+        if type(result) == "table" and result.ok then
             note(
                 "Wheel",
                 "Reward: " .. tostring(result.label)
@@ -776,13 +829,7 @@ local function claimDaily(token)
     end
 
     if not state.canClaim then
-        note(
-            "Daily",
-            "Cooldown: "
-                .. tostring(state.timeLeft or 0)
-                .. " seconds"
-        )
-
+        note("Daily", "Waiting for daily reward")
         return
     end
 
@@ -795,9 +842,7 @@ local function claimDaily(token)
         "Claim"
     )
 
-    if type(result) == "table"
-        and result.success
-    then
+    if type(result) == "table" and result.success then
         note("Daily", "Reward claimed")
     else
         note(
@@ -845,6 +890,46 @@ local function usePotions(token)
 end
 
 --------------------------------------------------
+-- TELEPORT TEST POSITION
+--------------------------------------------------
+
+local originalPosition
+
+local WinPosition = CFrame.new(
+    -57.0746955871582,
+    17.45486831665039,
+    2198.208251953125
+)
+
+local function teleportToWin()
+    local character = player.Character
+
+    if not character then
+        note("Teleport", "Character unavailable")
+        return
+    end
+
+    if not originalPosition then
+        originalPosition = character:GetPivot()
+    end
+
+    character:PivotTo(WinPosition)
+
+    note("Teleport", "Moved to win test position")
+end
+
+local function returnToOriginal()
+    local character = player.Character
+
+    if character and originalPosition then
+        character:PivotTo(originalPosition)
+        originalPosition = nil
+
+        note("Teleport", "Returned to original position")
+    end
+end
+
+--------------------------------------------------
 -- RAYFIELD GEN2
 --------------------------------------------------
 
@@ -854,7 +939,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click | V2",
+    subtitle = "+1 Power Per Click | V3",
     sidebarLayout = true
 })
 
@@ -883,6 +968,10 @@ local rewards = window:CreateTab({
     name = "Rewards"
 })
 
+local teleport = window:CreateTab({
+    name = "Teleport"
+})
+
 local worlds = window:CreateTab({
     name = "Worlds"
 })
@@ -895,6 +984,7 @@ local function toggle(tab, name, key)
     controls[key] = tab:CreateToggle({
         name = name,
         currentValue = Config[key],
+
         callback = function(v)
             Config[key] = v == true
 
@@ -929,7 +1019,11 @@ local function slider(
     end)
 
     if not ok then
-        warn("[NEXUS] Slider unavailable:", name, err)
+        warn(
+            "[NEXUS] Slider unavailable:",
+            name,
+            err
+        )
     end
 end
 
@@ -997,7 +1091,7 @@ slider(
 -- CAVE
 --------------------------------------------------
 
-toggle(cave, "Auto Cave Hit", "Cave")
+toggle(cave, "Auto Cave - All Supported Worlds", "Cave")
 
 slider(
     cave,
@@ -1008,12 +1102,32 @@ slider(
     0.05
 )
 
+cave:CreateButton({
+    name = "Detect Current Cave",
+
+    callback = function()
+        refreshWorld()
+
+        if not State.WorldReady then
+            note("Cave", "Unable to detect world")
+            return
+        end
+
+        print("[NEXUS] Current World:", State.World)
+
+        print(
+            "[NEXUS] Cave Remote:",
+            CaveRemotes[State.World] or "Unsupported"
+        )
+    end
+})
+
 --------------------------------------------------
 -- UPGRADES
 --------------------------------------------------
 
 toggle(upgrades, "Auto Upgrade", "Upgrades")
-toggle(upgrades, "Auto Rebirth", "Rebirth")
+toggle(upgrades, "Fast Auto Rebirth", "Rebirth")
 
 toggle(upgrades, "Upgrade Click Power", "UpgradeClick")
 toggle(upgrades, "Upgrade Wins", "UpgradeWins")
@@ -1054,6 +1168,15 @@ slider(
     1
 )
 
+slider(
+    upgrades,
+    "Rebirth Check Interval",
+    "RebirthInterval",
+    0.15,
+    3,
+    0.05
+)
+
 --------------------------------------------------
 -- PETS
 --------------------------------------------------
@@ -1078,6 +1201,26 @@ slider(
 toggle(rewards, "Auto Free Spins", "Spins")
 toggle(rewards, "Auto Daily Reward", "Daily")
 toggle(rewards, "Auto Use Potions", "Potions")
+
+--------------------------------------------------
+-- TELEPORT
+--------------------------------------------------
+
+teleport:CreateButton({
+    name = "Teleport to Win Position",
+
+    callback = function()
+        teleportToWin()
+    end
+})
+
+teleport:CreateButton({
+    name = "Return to Original Position",
+
+    callback = function()
+        returnToOriginal()
+    end
+})
 
 --------------------------------------------------
 -- WORLDS
@@ -1110,7 +1253,7 @@ worlds:CreateButton({
                     "Requires:",
                     requirement,
                     State.Rebirths >= requirement
-                        and "Eligible"
+                        and "Requirement met"
                         or "Locked"
                 )
             end
@@ -1149,6 +1292,7 @@ settings:CreateButton({
         local names = {
             "ClickTrainEvent",
             "CaveHitEvent",
+            "CaveHitEvent2",
             "UpgradeFunction",
             "RebirthFunction",
             "PetFunction",
@@ -1187,6 +1331,7 @@ task.spawn(function()
             )
         then
             State.Activity = "Training"
+
             fire("ClickTrainEvent")
         end
 
@@ -1197,14 +1342,35 @@ task.spawn(function()
 end)
 
 --------------------------------------------------
--- CAVE WORKER
+-- AUTOMATIC WORLD CAVE WORKER
 --------------------------------------------------
 
 task.spawn(function()
     while running do
         if enabled("Cave") and not rebirthBusy then
-            State.Activity = "Cave"
-            fire("CaveHitEvent")
+            if State.WorldReady then
+                local remoteName = CaveRemotes[State.World]
+
+                if remoteName then
+                    State.Activity = "Cave - World "
+                        .. tostring(State.World)
+
+                    note(
+                        "Cave",
+                        "Using " .. remoteName
+                    )
+
+                    fire(remoteName)
+                else
+                    note(
+                        "Cave",
+                        "Unsupported world: "
+                            .. tostring(State.World)
+                    )
+                end
+            else
+                note("Cave", "Waiting for world detection")
+            end
         end
 
         task.wait(
@@ -1233,22 +1399,39 @@ local function runFeature(key, action)
     end
 end
 
--- Rebirth is independent of the cave toggle.
+--------------------------------------------------
+-- FAST REBIRTH WORKER
+--------------------------------------------------
 
 task.spawn(function()
     while running do
-        runFeature("Rebirth", rebirth)
-        task.wait(3)
+        if enabled("Rebirth") then
+            runFeature("Rebirth", rebirth)
+
+            task.wait(
+                math.max(0.15, Config.RebirthInterval)
+            )
+        else
+            task.wait(0.25)
+        end
     end
 end)
 
--- Spending actions run sequentially.
+--------------------------------------------------
+-- SPENDING WORKER
+--------------------------------------------------
 
 task.spawn(function()
     while running do
         if not rebirthBusy then
             runFeature("Upgrades", buyUpgrades)
+        end
+
+        if not rebirthBusy then
             runFeature("Hatch", hatchEgg)
+        end
+
+        if not rebirthBusy then
             runFeature("Merge", mergePets)
             runFeature("Equip", equipBest)
         end
@@ -1259,7 +1442,9 @@ task.spawn(function()
     end
 end)
 
--- Rewards do not block rebirth or training.
+--------------------------------------------------
+-- REWARDS WORKER
+--------------------------------------------------
 
 task.spawn(function()
     while running do
@@ -1272,7 +1457,7 @@ task.spawn(function()
 end)
 
 --------------------------------------------------
--- STATE REFRESH
+-- PLAYER STATE REFRESH
 --------------------------------------------------
 
 task.spawn(function()
@@ -1282,10 +1467,17 @@ task.spawn(function()
     end
 end)
 
+--------------------------------------------------
+-- FAST WORLD DETECTION
+--------------------------------------------------
+
 task.spawn(function()
     while running do
         pcall(refreshWorld)
-        task.wait(15)
+
+        task.wait(
+            math.max(1, Config.WorldInterval)
+        )
     end
 end)
 
@@ -1296,12 +1488,18 @@ end)
 _G.NEXUS_POWERCLICK = {
     Config = Config,
     State = State,
+    CaveRemotes = CaveRemotes,
     Stop = stopAll,
-    Refresh = refresh
+    Refresh = refresh,
+    RefreshWorld = refreshWorld
 }
 
 print("================================")
-print("[NEXUS] Power Per Click V2 loaded")
+print("[NEXUS] Power Per Click V3 loaded")
+print("[NEXUS] Fast Rebirth: 150ms")
+print("[NEXUS] World Detection: 1 second")
+print("[NEXUS] World 1 Cave Supported")
+print("[NEXUS] World 2 Cave Supported")
 print("[NEXUS] Automation disabled")
-print("[NEXUS] Ready for testing")
+print("[NEXUS] Ready")
 print("================================")
