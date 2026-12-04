@@ -5,6 +5,11 @@ local Games = {
     [10098095975] = {
         Name = "+1 Strength Per Click",
         File = "Games/10098095975.lua"
+    },
+
+    [10485201326] = {
+        Name = "+1 Power Per Click",
+        File = "Games/10485201326.lua"
     }
 }
 
@@ -22,6 +27,7 @@ local success, err = pcall(function()
         BASE_URL .. CurrentGame.File
     )
 
+    assert(#source > 0, "Downloaded script is empty")
     assert(loadstring(source))()
 end)
 
