@@ -5,14 +5,21 @@ end
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
+local HS = game:GetService("HttpService")
 local player = Players.LocalPlayer
 
--- Stop previous NEXUS session.
+--------------------------------------------------
+-- SESSION MANAGEMENT
+--------------------------------------------------
+
 if _G.NEXUS_POWERCLICK_STOP then
     pcall(_G.NEXUS_POWERCLICK_STOP)
 end
 
 local running = true
+local generation = 0
+local controls = {}
+local lastMessages = {}
 
 local Config = {
     Master = false,
@@ -27,15 +34,25 @@ local Config = {
     Daily = false,
     Potions = false,
 
+    UpgradeClick = true,
+    UpgradeWins = true,
+    UpgradeDamage = true,
+    UpgradeAttackSpeed = true,
+    UpgradeWalkSpeed = true,
+    UpgradeLuck = true,
+    UpgradeTitleLuck = false,
+    UpgradeStorage = false,
+
     TrainInterval = 0.1,
     CaveInterval = 0.25,
-    SpendInterval = 10,
-    EggReserve = 3,
-    RebirthLimit = 0
+    SpendInterval = 5,
+    EggReserve = 1,
+    MinimumWins = 0,
+    RebirthLimit = 0,
+    Debug = true
 }
 
 local State = {
-    Activity = "Idle",
     Strength = 0,
     Wins = 0,
     Level = 0,
@@ -43,21 +60,33 @@ local State = {
     World = 1,
     Wall = 1,
     Sword = 1,
-    LastAction = "Ready"
+    Activity = "Idle",
+    LastAction = "Ready",
+    CanRebirth = false,
+    NextRequirement = 0
+}
+
+local automationKeys = {
+    "Master",
+    "Train",
+    "Cave",
+    "Upgrades",
+    "Rebirth",
+    "Hatch",
+    "Equip",
+    "Merge",
+    "Spins",
+    "Daily",
+    "Potions"
 }
 
 local function stopAll()
-    Config.Master = false
-    Config.Train = false
-    Config.Cave = false
-    Config.Upgrades = false
-    Config.Rebirth = false
-    Config.Hatch = false
-    Config.Equip = false
-    Config.Merge = false
-    Config.Spins = false
-    Config.Daily = false
-    Config.Potions = false
+    generation += 1
+
+    for _, key in ipairs(automationKeys) do
+        Config[key] = false
+    end
+
     State.Activity = "Stopped"
 end
 
@@ -67,28 +96,42 @@ _G.NEXUS_POWERCLICK_STOP = function()
 end
 
 local function enabled(key)
-    return running and Config[key]
+    return running and Config[key] == true
 end
 
-local function note(message)
-    State.LastAction = tostring(message)
-    print("[NEXUS]", message)
+local function valid(token, key)
+    return running
+        and generation == token
+        and enabled(key)
 end
 
-local function value(name, default)
-    local object = player:FindFirstChild(name)
+local function note(feature, message)
+    message = tostring(message)
+    State.LastAction = feature .. ": " .. message
 
-    if object and object:IsA("ValueBase") then
-        return object.Value
+    if lastMessages[feature] ~= message then
+        lastMessages[feature] = message
+        print("[NEXUS][" .. feature .. "]", message)
     end
-
-    return default
 end
+
+local function encode(data)
+    local ok, result = pcall(function()
+        return HS:JSONEncode(data)
+    end)
+
+    return ok and result or tostring(data)
+end
+
+--------------------------------------------------
+-- REMOTE HELPERS
+--------------------------------------------------
 
 local function invoke(name, ...)
     local remote = RS:FindFirstChild(name)
 
     if not remote or not remote:IsA("RemoteFunction") then
+        note(name, "RemoteFunction missing")
         return nil
     end
 
@@ -100,49 +143,71 @@ local function invoke(name, ...)
         )
     end)
 
-    if success then
-        return result
+    if not success then
+        note(name, "Request failed: " .. tostring(result))
+        return nil
     end
 
-    warn("[NEXUS]", name, result)
-    return nil
+    if Config.Debug and args[1] ~= "GetState" then
+        print(
+            "[NEXUS][REMOTE]",
+            name,
+            tostring(args[1]),
+            encode(result)
+        )
+    end
+
+    return result
 end
 
 local function fire(name)
     local remote = RS:FindFirstChild(name)
 
-    if remote and remote:IsA("RemoteEvent") then
-        local success, err = pcall(function()
-            remote:FireServer()
-        end)
-
-        if not success then
-            warn("[NEXUS]", name, err)
-        end
+    if not remote or not remote:IsA("RemoteEvent") then
+        note(name, "RemoteEvent missing")
+        return false
     end
+
+    local ok, err = pcall(function()
+        remote:FireServer()
+    end)
+
+    if not ok then
+        note(name, tostring(err))
+    end
+
+    return ok
 end
 
-local function short(n)
-    n = tonumber(n) or 0
+local function value(name, default)
+    local object = player:FindFirstChild(name)
 
-    if n >= 1e12 then
-        return string.format("%.2fT", n / 1e12)
-    elseif n >= 1e9 then
-        return string.format("%.2fB", n / 1e9)
-    elseif n >= 1e6 then
-        return string.format("%.2fM", n / 1e6)
-    elseif n >= 1e3 then
-        return string.format("%.2fK", n / 1e3)
+    if object and object:IsA("ValueBase") then
+        return object.Value
     end
 
-    return tostring(math.floor(n))
+    local leaderstats = player:FindFirstChild("leaderstats")
+
+    if leaderstats then
+        object = leaderstats:FindFirstChild(name)
+
+        if object and object:IsA("ValueBase") then
+            return object.Value
+        end
+    end
+
+    return default
 end
 
 local function refresh()
-    State.Strength = value("Strength", 0)
-    State.Wins = value("Wins", 0)
-    State.Level = value("Level", 0)
-    State.Sword = value("EquippedDumbbellPower", 1)
+    State.Strength = value("Strength", State.Strength)
+    State.Wins = value("Wins", State.Wins)
+    State.Level = value("Level", State.Level)
+
+    State.Sword = value(
+        "EquippedDumbbellPower",
+        State.Sword
+    )
 
     local suffix = State.World > 1
         and tostring(State.World) or ""
@@ -152,110 +217,127 @@ local function refresh()
     ) or 1
 end
 
-local function refreshRemoteState()
-    local world = invoke(
-        "WorldTeleportRemote",
-        "GetState"
-    )
-
-    if type(world) == "table" then
-        State.World = tonumber(world.world)
-            or State.World
-    end
-
-    local rebirth = invoke(
+local function refreshRebirth()
+    local state = invoke(
         "RebirthFunction",
         "GetState"
     )
 
-    if type(rebirth) == "table" then
-        State.Rebirths = tonumber(rebirth.Rebirths)
+    if type(state) ~= "table" then
+        return nil
+    end
+
+    State.Rebirths = tonumber(state.Rebirths)
+        or State.Rebirths
+
+    State.Level = tonumber(state.CurrentLevel)
+        or State.Level
+
+    State.CanRebirth = state.CanRebirth == true
+
+    State.NextRequirement = tonumber(
+        state.NextRequirement
+    ) or 0
+
+    return state
+end
+
+local function refreshWorld()
+    local state = invoke(
+        "WorldTeleportRemote",
+        "GetState"
+    )
+
+    if type(state) == "table" then
+        State.World = tonumber(state.world)
+            or State.World
+
+        State.Rebirths = tonumber(state.rebirths)
             or State.Rebirths
     end
 
-    refresh()
+    return state
 end
 
 --------------------------------------------------
--- SPENDING PROTECTION
+-- SPENDING
 --------------------------------------------------
 
-local function swordReserve(wins)
-    local root = workspace
-
-    if State.World > 1 then
-        root = workspace:FindFirstChild(
-            "World" .. State.World
-        ) or workspace
-    end
-
-    local folder = root:FindFirstChild(
-        "ShopStands",
-        true
+local function getWins()
+    local state = invoke(
+        "UpgradeFunction",
+        "GetState"
     )
 
-    if not folder then
-        return 0
-    end
+    if type(state) == "table" then
+        state = state.state or state
 
-    local cheapest
+        local wins = tonumber(state.wins)
 
-    for _, stand in ipairs(folder:GetChildren()) do
-        local cost = tonumber(
-            stand:GetAttribute("SwordCost")
-        )
-
-        local power = tonumber(
-            stand:GetAttribute("SwordPower")
-        )
-
-        if cost and power
-            and cost > 0
-            and power > State.Sword
-            and not stand:GetAttribute("GamepassId")
-        then
-            if not cheapest or cost < cheapest then
-                cheapest = cost
-            end
+        if wins then
+            State.Wins = wins
+            return wins
         end
     end
 
-    if cheapest and cheapest <= wins * 1.25 then
-        return cheapest
-    end
-
-    return 0
+    return tonumber(value("Wins", State.Wins)) or 0
 end
 
 local function canSpend(cost, wins)
-    if cost <= 0 or cost > wins then
-        return false
-    end
-
-    if cost <= wins * 0.05 then
-        return true
-    end
-
-    return cost <= math.max(
-        0,
-        wins - swordReserve(wins)
-    )
+    return cost > 0
+        and cost <= wins
+        and wins - cost >= Config.MinimumWins
 end
 
 --------------------------------------------------
--- UPGRADES
+-- AUTO UPGRADE
 --------------------------------------------------
 
-local UpgradeRank = {
-    damage = 1,
-    clickPower = 1,
-    wins = 1,
-    attackSpeed = 2
+local UpgradeRules = {
+    damage = {
+        rank = 1,
+        key = "UpgradeDamage"
+    },
+
+    clickPower = {
+        rank = 1,
+        key = "UpgradeClick"
+    },
+
+    wins = {
+        rank = 1,
+        key = "UpgradeWins"
+    },
+
+    attackSpeed = {
+        rank = 2,
+        key = "UpgradeAttackSpeed"
+    },
+
+    walkSpeed = {
+        rank = 3,
+        key = "UpgradeWalkSpeed"
+    },
+
+    luck = {
+        rank = 4,
+        key = "UpgradeLuck"
+    },
+
+    rollLuck = {
+        rank = 5,
+        key = "UpgradeTitleLuck"
+    },
+
+    petStorage = {
+        rank = 6,
+        key = "UpgradeStorage"
+    }
 }
 
-local function buyUpgrades()
-    for _ = 1, 12 do
-        if not enabled("Upgrades") then
+local function buyUpgrades(token)
+    for _ = 1, 8 do
+        if not valid(token, "Upgrades") then
             return
         end
 
@@ -265,50 +347,70 @@ local function buyUpgrades()
         )
 
         if type(reply) ~= "table" then
+            note("Upgrades", "Unable to read upgrade state")
             return
         end
 
         local state = reply.state or reply
+        local wins = tonumber(state.wins) or 0
+
+        State.Wins = wins
 
         if type(state.upgrades) ~= "table" then
+            note("Upgrades", "Upgrade list missing")
             return
         end
 
-        local wins = tonumber(state.wins)
-            or value("Wins", 0)
-
         local best
+        local cheapest
 
         for _, row in ipairs(state.upgrades) do
-            local rank = UpgradeRank[row.id]
+            local rule = UpgradeRules[row.id]
             local cost = tonumber(row.cost)
 
-            if rank and cost
+            if rule
+                and Config[rule.key]
+                and cost
+                and cost > 0
                 and not row.maxed
-                and canSpend(cost, wins)
             then
-                if not best
-                    or rank < best.rank
-                    or (
-                        rank == best.rank
-                        and cost < best.cost
-                    )
-                then
-                    best = {
-                        id = row.id,
-                        name = row.name or row.id,
-                        rank = rank,
-                        cost = cost
-                    }
+                if not cheapest or cost < cheapest then
+                    cheapest = cost
+                end
+
+                if canSpend(cost, wins) then
+                    if not best
+                        or rule.rank < best.rank
+                        or (
+                            rule.rank == best.rank
+                            and cost < best.cost
+                        )
+                    then
+                        best = {
+                            id = row.id,
+                            name = row.name or row.id,
+                            cost = cost,
+                            level = row.level,
+                            rank = rule.rank
+                        }
+                    end
                 end
             end
         end
 
         if not best then
+            note(
+                "Upgrades",
+                "Waiting. Wins: "
+                    .. tostring(wins)
+                    .. " | Cheapest selected upgrade: "
+                    .. tostring(cheapest or "None")
+            )
+
             return
         end
 
-        if not enabled("Upgrades") then
+        if not valid(token, "Upgrades") then
             return
         end
 
@@ -318,60 +420,121 @@ local function buyUpgrades()
             best.id
         )
 
-        if type(result) ~= "table"
-            or not result.success
-        then
+        task.wait(0.5)
+
+        local after = invoke(
+            "UpgradeFunction",
+            "GetState"
+        )
+
+        local confirmed = false
+
+        if type(after) == "table" then
+            after = after.state or after
+
+            for _, row in ipairs(after.upgrades or {}) do
+                if row.id == best.id then
+                    confirmed =
+                        (tonumber(row.level) or 0)
+                        > (tonumber(best.level) or 0)
+
+                    break
+                end
+            end
+        end
+
+        if confirmed then
+            note(
+                "Upgrades",
+                "Purchased " .. best.name
+            )
+        else
+            note(
+                "Upgrades",
+                "Purchase not confirmed: "
+                    .. encode(result)
+            )
+
             return
         end
 
-        note("Purchased " .. best.name)
-        task.wait(0.3)
+        task.wait(0.5)
     end
 end
 
 --------------------------------------------------
--- REBIRTH
+-- AUTO REBIRTH
 --------------------------------------------------
 
-local function rebirth()
-    local state = invoke(
-        "RebirthFunction",
-        "GetState"
-    )
+local rebirthBusy = false
 
-    if type(state) ~= "table" then
+local function rebirth(token)
+    if rebirthBusy then
         return
     end
 
-    local count = tonumber(state.Rebirths) or 0
+    local state = refreshRebirth()
+
+    if not state then
+        note("Rebirth", "Unable to read state")
+        return
+    end
+
+    local before = tonumber(state.Rebirths) or 0
 
     if Config.RebirthLimit > 0
-        and count >= Config.RebirthLimit
+        and before >= Config.RebirthLimit
     then
+        note("Rebirth", "Rebirth limit reached")
         return
     end
 
     if not state.CanRebirth then
+        note(
+            "Rebirth",
+            "Waiting for level "
+                .. tostring(state.NextRequirement)
+        )
+
         return
     end
 
-    if not enabled("Rebirth") then
+    if not valid(token, "Rebirth") then
         return
     end
 
-    invoke("RebirthFunction", "Rebirth")
-    task.wait(1)
+    rebirthBusy = true
 
-    local after = invoke(
-        "RebirthFunction",
-        "GetState"
-    )
+    local ok, err = pcall(function()
+        local result = invoke(
+            "RebirthFunction",
+            "Rebirth"
+        )
 
-    if type(after) == "table"
-        and (tonumber(after.Rebirths) or 0) > count
-    then
-        State.Rebirths = after.Rebirths
-        note("Rebirth successful")
+        task.wait(1)
+
+        local after = refreshRebirth()
+
+        if after
+            and (tonumber(after.Rebirths) or 0) > before
+        then
+            note(
+                "Rebirth",
+                "Success! Rebirths: "
+                    .. tostring(after.Rebirths)
+            )
+        else
+            note(
+                "Rebirth",
+                "Not confirmed: " .. encode(result)
+            )
+        end
+    end)
+
+    rebirthBusy = false
+
+    if not ok then
+        note("Rebirth", tostring(err))
     end
 end
 
@@ -379,11 +542,24 @@ end
 -- PETS
 --------------------------------------------------
 
-local function equipBest()
-    invoke("PetFunction", "EquipBest")
+local function equipBest(token)
+    if not valid(token, "Equip") then
+        return
+    end
+
+    local result = invoke(
+        "PetFunction",
+        "EquipBest"
+    )
+
+    if type(result) == "table" and result.err then
+        note("Pets", tostring(result.err))
+    else
+        note("Pets", "Equip Best requested")
+    end
 end
 
-local function hatchEgg()
+local function hatchEgg(token)
     local state = invoke(
         "PetFunction",
         "GetState"
@@ -392,17 +568,28 @@ local function hatchEgg()
     if type(state) ~= "table"
         or type(state.eggs) ~= "table"
     then
+        note("Hatch", "Unable to read eggs")
         return
     end
 
-    local wins = value("Wins", 0)
+    local owned = #(state.owned or {})
+    local capacity = tonumber(state.maxStorage) or 0
+
+    if capacity > 0 and owned >= capacity then
+        note("Hatch", "Pet storage full")
+        return
+    end
+
+    local wins = getWins()
     local bestIndex
     local bestCost = 0
+    local bestName
 
     for index, egg in ipairs(state.eggs) do
         local cost = tonumber(egg.cost)
 
         if not egg.robux
+            and (egg.currency == nil or egg.currency == "wins")
             and cost
             and cost > bestCost
             and cost * Config.EggReserve <= wins
@@ -410,10 +597,21 @@ local function hatchEgg()
         then
             bestIndex = index
             bestCost = cost
+            bestName = egg.name
         end
     end
 
-    if not bestIndex or not enabled("Hatch") then
+    if not bestIndex then
+        note(
+            "Hatch",
+            "Waiting for affordable egg. Wins: "
+                .. tostring(wins)
+        )
+
+        return
+    end
+
+    if not valid(token, "Hatch") then
         return
     end
 
@@ -427,17 +625,34 @@ local function hatchEgg()
     if type(result) == "table"
         and result.success
     then
-        note("Egg hatched")
+        note(
+            "Hatch",
+            "Hatched " .. tostring(bestName)
+        )
 
-        if enabled("Equip") then
-            equipBest()
+        if valid(token, "Equip") then
+            equipBest(token)
         end
+    else
+        note(
+            "Hatch",
+            "Hatch not confirmed: " .. encode(result)
+        )
     end
 end
 
-local function mergePets()
+local function mergePets(token)
+    if not valid(token, "Merge") then
+        return
+    end
+
     if player:GetAttribute("MergeReady") then
-        invoke("PetFunction", "ClaimMerge")
+        local result = invoke(
+            "PetFunction",
+            "ClaimMerge"
+        )
+
+        note("Merge", "Claim response: " .. encode(result))
         return
     end
 
@@ -452,10 +667,16 @@ local function mergePets()
         return
     end
 
+    local equipped = {}
+
+    for _, index in ipairs(state.equippedList or {}) do
+        equipped[index] = true
+    end
+
     local groups = {}
 
     for index, pet in ipairs(state.owned) do
-        if not pet.locked and not pet.equipped then
+        if not pet.locked and not equipped[index] then
             local key = tostring(pet.name)
                 .. "|"
                 .. tostring(pet.variant)
@@ -467,7 +688,9 @@ local function mergePets()
     end
 
     for _, indices in pairs(groups) do
-        if #indices >= 3 and enabled("Merge") then
+        if #indices >= 3
+            and valid(token, "Merge")
+        then
             local result = invoke(
                 "PetFunction",
                 "StartMerge",
@@ -476,22 +699,23 @@ local function mergePets()
                 indices[3]
             )
 
-            if type(result) == "table"
-                and not result.err
-            then
-                note("Merge requested")
-            end
+            note(
+                "Merge",
+                "Server response: " .. encode(result)
+            )
 
             return
         end
     end
+
+    note("Merge", "No eligible duplicate pets")
 end
 
 --------------------------------------------------
--- REWARDS
+-- FREE REWARDS
 --------------------------------------------------
 
-local function claimSpins()
+local function claimSpins(token)
     local state = invoke(
         "SpinWheelFunction",
         "GetState"
@@ -506,8 +730,13 @@ local function claimSpins()
         10
     )
 
+    if spins <= 0 then
+        note("Wheel", "Waiting for free spin")
+        return
+    end
+
     for _ = 1, spins do
-        if not enabled("Spins") then
+        if not valid(token, "Spins") then
             return
         end
 
@@ -516,41 +745,69 @@ local function claimSpins()
             "Spin"
         )
 
-        if type(result) ~= "table"
-            or not result.ok
+        if type(result) == "table"
+            and result.ok
         then
+            note(
+                "Wheel",
+                "Reward: " .. tostring(result.label)
+            )
+        else
+            note(
+                "Wheel",
+                "Spin not confirmed: " .. encode(result)
+            )
+
             return
         end
 
-        note("Wheel: " .. tostring(result.label))
         task.wait(2)
     end
 end
 
-local function claimDaily()
+local function claimDaily(token)
     local state = invoke(
         "DailyRewardFunction",
         "GetState"
     )
 
-    if type(state) == "table"
-        and state.canClaim
-        and enabled("Daily")
-    then
-        local result = invoke(
-            "DailyRewardFunction",
-            "Claim"
+    if type(state) ~= "table" then
+        return
+    end
+
+    if not state.canClaim then
+        note(
+            "Daily",
+            "Cooldown: "
+                .. tostring(state.timeLeft or 0)
+                .. " seconds"
         )
 
-        if type(result) == "table"
-            and result.success
-        then
-            note("Daily reward claimed")
-        end
+        return
+    end
+
+    if not valid(token, "Daily") then
+        return
+    end
+
+    local result = invoke(
+        "DailyRewardFunction",
+        "Claim"
+    )
+
+    if type(result) == "table"
+        and result.success
+    then
+        note("Daily", "Reward claimed")
+    else
+        note(
+            "Daily",
+            "Claim not confirmed: " .. encode(result)
+        )
     end
 end
 
-local function usePotions()
+local function usePotions(token)
     local multipliers = {
         power = "PotionPowerMult",
         wins = "PotionWinsMult",
@@ -558,7 +815,7 @@ local function usePotions()
     }
 
     for kind, multiplier in pairs(multipliers) do
-        if not enabled("Potions") then
+        if not valid(token, "Potions") then
             return
         end
 
@@ -571,14 +828,24 @@ local function usePotions()
         ) or 1
 
         if inventory > 0 and active <= 1 then
-            invoke("PotionFunction", "Use", kind)
+            local result = invoke(
+                "PotionFunction",
+                "Use",
+                kind
+            )
+
             task.wait(0.5)
+
+            note(
+                "Potions",
+                kind .. ": " .. encode(result)
+            )
         end
     end
 end
 
 --------------------------------------------------
--- RAYFIELD
+-- RAYFIELD GEN2
 --------------------------------------------------
 
 local Rayfield = loadstring(
@@ -587,7 +854,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click",
+    subtitle = "+1 Power Per Click | V2",
     sidebarLayout = true
 })
 
@@ -616,195 +883,425 @@ local rewards = window:CreateTab({
     name = "Rewards"
 })
 
+local worlds = window:CreateTab({
+    name = "Worlds"
+})
+
 local settings = window:CreateTab({
     name = "Settings"
 })
 
-local controls = {}
-
 local function toggle(tab, name, key)
     controls[key] = tab:CreateToggle({
         name = name,
-        callback = function(v)
-            Config[key] = v
-            note(name .. (v and " enabled" or " disabled"))
-        end
-    })
-end
-
-local function slider(tab, name, key, minimum, maximum, step)
-    tab:CreateSlider({
-        name = name,
-        range = {minimum, maximum},
-        increment = step,
         currentValue = Config[key],
         callback = function(v)
-            Config[key] = v
+            Config[key] = v == true
+
+            note(
+                name,
+                v and "Enabled" or "Disabled"
+            )
         end
     })
 end
 
-toggle(home, "Master Automation", "Master")
+local function slider(
+    tab,
+    name,
+    key,
+    minimum,
+    maximum,
+    step
+)
+    local ok, err = pcall(function()
+        tab:CreateSlider({
+            name = name,
+            range = {minimum, maximum},
+            increment = step,
+            currentValue = Config[key],
+
+            callback = function(v)
+                Config[key] = tonumber(v)
+                    or Config[key]
+            end
+        })
+    end)
+
+    if not ok then
+        warn("[NEXUS] Slider unavailable:", name, err)
+    end
+end
+
+--------------------------------------------------
+-- HOME
+--------------------------------------------------
+
+toggle(home, "Master Auto Train", "Master")
 
 home:CreateButton({
-    name = "Stop All",
+    name = "Stop All Automation",
+
     callback = function()
         stopAll()
 
-        for _, control in pairs(controls) do
-            pcall(function()
-                control:Set(false)
-            end)
+        for _, key in ipairs(automationKeys) do
+            local control = controls[key]
+
+            if control then
+                pcall(function()
+                    control:Set(false)
+                end)
+            end
         end
 
-        note("All automation stopped")
+        note("System", "All automation stopped")
     end
 })
 
 home:CreateButton({
     name = "Print Player Statistics",
-    callback = function()
-        refreshRemoteState()
 
-        print("[NEXUS] Strength:", short(State.Strength))
-        print("[NEXUS] Wins:", short(State.Wins))
-        print("[NEXUS] Level:", State.Level)
-        print("[NEXUS] Rebirths:", State.Rebirths)
-        print("[NEXUS] World:", State.World)
-        print("[NEXUS] Cave wall:", State.Wall)
-        print("[NEXUS] Sword power:", State.Sword)
-        print("[NEXUS] Last action:", State.LastAction)
+    callback = function()
+        refresh()
+        refreshRebirth()
+        refreshWorld()
+        getWins()
+
+        print("========== NEXUS ==========")
+
+        for key, data in pairs(State) do
+            print(key, data)
+        end
+
+        print("===========================")
     end
 })
+
+--------------------------------------------------
+-- TRAINING
+--------------------------------------------------
 
 toggle(training, "Auto Train", "Train")
 
 slider(
     training,
-    "Train Interval",
+    "Training Interval",
     "TrainInterval",
     0.1,
     2,
     0.1
 )
 
+--------------------------------------------------
+-- CAVE
+--------------------------------------------------
+
 toggle(cave, "Auto Cave Hit", "Cave")
 
 slider(
     cave,
-    "Hit Interval",
+    "Cave Hit Interval",
     "CaveInterval",
     0.1,
     2,
     0.05
 )
 
+--------------------------------------------------
+-- UPGRADES
+--------------------------------------------------
+
 toggle(upgrades, "Auto Upgrade", "Upgrades")
 toggle(upgrades, "Auto Rebirth", "Rebirth")
+
+toggle(upgrades, "Upgrade Click Power", "UpgradeClick")
+toggle(upgrades, "Upgrade Wins", "UpgradeWins")
+toggle(upgrades, "Upgrade Damage", "UpgradeDamage")
+
+toggle(
+    upgrades,
+    "Upgrade Attack Speed",
+    "UpgradeAttackSpeed"
+)
+
+toggle(
+    upgrades,
+    "Upgrade Movement Speed",
+    "UpgradeWalkSpeed"
+)
+
+toggle(upgrades, "Upgrade Egg Luck", "UpgradeLuck")
+
+toggle(
+    upgrades,
+    "Upgrade Title Luck",
+    "UpgradeTitleLuck"
+)
+
+toggle(
+    upgrades,
+    "Upgrade Pet Storage",
+    "UpgradeStorage"
+)
 
 slider(
     upgrades,
     "Rebirth Limit (0 = Unlimited)",
     "RebirthLimit",
     0,
-    300,
+    2500,
     1
 )
 
+--------------------------------------------------
+-- PETS
+--------------------------------------------------
+
 toggle(pets, "Auto Hatch Best Egg", "Hatch")
-toggle(pets, "Equip Best Pets", "Equip")
+toggle(pets, "Auto Equip Best", "Equip")
 toggle(pets, "Auto Merge Pets", "Merge")
 
 slider(
     pets,
-    "Egg Spending Reserve",
+    "Egg Reserve Multiplier",
     "EggReserve",
     1,
     10,
     1
 )
 
-toggle(rewards, "Auto Wheel Spins", "Spins")
+--------------------------------------------------
+-- REWARDS
+--------------------------------------------------
+
+toggle(rewards, "Auto Free Spins", "Spins")
 toggle(rewards, "Auto Daily Reward", "Daily")
-toggle(rewards, "Auto Potions", "Potions")
+toggle(rewards, "Auto Use Potions", "Potions")
+
+--------------------------------------------------
+-- WORLDS
+--------------------------------------------------
+
+worlds:CreateButton({
+    name = "Print World Requirements",
+
+    callback = function()
+        local state = refreshWorld()
+
+        if not state then
+            return
+        end
+
+        print("[NEXUS] Current World:", State.World)
+        print("[NEXUS] Rebirths:", State.Rebirths)
+
+        for world = 2, 15 do
+            local key = world == 2
+                and "req"
+                or "req" .. world
+
+            local requirement = tonumber(state[key])
+
+            if requirement then
+                print(
+                    "[NEXUS] World",
+                    world,
+                    "Requires:",
+                    requirement,
+                    State.Rebirths >= requirement
+                        and "Eligible"
+                        or "Locked"
+                )
+            end
+        end
+    end
+})
+
+--------------------------------------------------
+-- SETTINGS
+--------------------------------------------------
+
+toggle(settings, "Debug Logging", "Debug")
 
 slider(
     settings,
     "Spending Interval",
     "SpendInterval",
-    5,
+    2,
     60,
     1
 )
 
+slider(
+    settings,
+    "Minimum Wins To Keep",
+    "MinimumWins",
+    0,
+    10000,
+    50
+)
+
+settings:CreateButton({
+    name = "Check Remote Connections",
+
+    callback = function()
+        local names = {
+            "ClickTrainEvent",
+            "CaveHitEvent",
+            "UpgradeFunction",
+            "RebirthFunction",
+            "PetFunction",
+            "SpinWheelFunction",
+            "DailyRewardFunction",
+            "PotionFunction",
+            "WorldTeleportRemote"
+        }
+
+        for _, name in ipairs(names) do
+            local remote = RS:FindFirstChild(name)
+
+            if remote then
+                print(
+                    "[NEXUS] FOUND:",
+                    name,
+                    remote.ClassName
+                )
+            else
+                warn("[NEXUS] MISSING:", name)
+            end
+        end
+    end
+})
+
 --------------------------------------------------
--- AUTOMATION WORKERS
+-- TRAINING WORKER
 --------------------------------------------------
 
 task.spawn(function()
     while running do
-        if enabled("Train") or enabled("Master") then
+        if not rebirthBusy
+            and (
+                enabled("Train")
+                or enabled("Master")
+            )
+        then
+            State.Activity = "Training"
             fire("ClickTrainEvent")
         end
 
-        task.wait(Config.TrainInterval)
+        task.wait(
+            math.max(0.1, Config.TrainInterval)
+        )
     end
 end)
+
+--------------------------------------------------
+-- CAVE WORKER
+--------------------------------------------------
 
 task.spawn(function()
     while running do
-        if enabled("Cave") then
+        if enabled("Cave") and not rebirthBusy then
+            State.Activity = "Cave"
             fire("CaveHitEvent")
         end
 
-        task.wait(Config.CaveInterval)
+        task.wait(
+            math.max(0.1, Config.CaveInterval)
+        )
     end
 end)
+
+--------------------------------------------------
+-- FEATURE WORKERS
+--------------------------------------------------
 
 local function runFeature(key, action)
     if not enabled(key) then
         return
     end
 
-    local success, err = pcall(action)
+    local token = generation
 
-    if not success then
-        warn("[NEXUS]", key, err)
+    local ok, err = pcall(function()
+        action(token)
+    end)
+
+    if not ok then
+        note(key, "Error: " .. tostring(err))
     end
 end
 
+-- Rebirth is independent of the cave toggle.
+
 task.spawn(function()
     while running do
-        refresh()
+        runFeature("Rebirth", rebirth)
+        task.wait(3)
+    end
+end)
 
+-- Spending actions run sequentially.
+
+task.spawn(function()
+    while running do
+        if not rebirthBusy then
+            runFeature("Upgrades", buyUpgrades)
+            runFeature("Hatch", hatchEgg)
+            runFeature("Merge", mergePets)
+            runFeature("Equip", equipBest)
+        end
+
+        task.wait(
+            math.max(2, Config.SpendInterval)
+        )
+    end
+end)
+
+-- Rewards do not block rebirth or training.
+
+task.spawn(function()
+    while running do
         runFeature("Spins", claimSpins)
         runFeature("Daily", claimDaily)
         runFeature("Potions", usePotions)
-        runFeature("Upgrades", buyUpgrades)
-        runFeature("Hatch", hatchEgg)
-        runFeature("Merge", mergePets)
-        runFeature("Equip", equipBest)
 
-        if not enabled("Cave") then
-            runFeature("Rebirth", rebirth)
-        end
+        task.wait(10)
+    end
+end)
 
-        task.wait(Config.SpendInterval)
+--------------------------------------------------
+-- STATE REFRESH
+--------------------------------------------------
+
+task.spawn(function()
+    while running do
+        pcall(refresh)
+        task.wait(1)
     end
 end)
 
 task.spawn(function()
     while running do
-        pcall(refreshRemoteState)
+        pcall(refreshWorld)
         task.wait(15)
     end
 end)
+
+--------------------------------------------------
+-- DEBUG INTERFACE
+--------------------------------------------------
 
 _G.NEXUS_POWERCLICK = {
     Config = Config,
     State = State,
     Stop = stopAll,
-    Refresh = refreshRemoteState
+    Refresh = refresh
 }
 
-print("[NEXUS] +1 Power Per Click loaded")
+print("================================")
+print("[NEXUS] Power Per Click V2 loaded")
+print("[NEXUS] Automation disabled")
+print("[NEXUS] Ready for testing")
+print("================================")
