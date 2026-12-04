@@ -5,6 +5,11 @@ local Games = {
     [10098095975] = {
         Name = "+1 Strength Per Click",
         File = "Games/10098095975.lua"
+    },
+
+    [1408435780] = {
+        Name = "Thick Legends",
+        File = "Games/1408435780.lua"
     }
 }
 
