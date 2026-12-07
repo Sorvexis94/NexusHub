@@ -52,8 +52,6 @@ local Config = {
     Daily = false,
     Potions = false,
     AutoPop = false,
-    AutoTitleRoll = false,
-    TitleRollDelay = 0.5,
     PopDelay = 0.15,
 
     UpgradeClick = true,
@@ -121,8 +119,7 @@ local automationKeys = {
     "Spins",
     "Daily",
     "Potions",
-    "AutoPop",
-    "AutoTitleRoll"
+    "AutoPop"
 }
 
 local function stopTweenLoop()
@@ -1376,31 +1373,44 @@ do
 end
 
 --------------------------------------------------
--- TITLES (menu controls only)
+-- TITLES (manual roll)
 --------------------------------------------------
 
-toggle(titles, "Instant Auto Roll", "AutoTitleRoll")
-titles:CreateInput({
-    name = "Roll Delay (seconds)",
-    currentValue = tostring(Config.TitleRollDelay),
-    placeholderText = "0.5",
-    removeTextAfterFocusLost = false,
-    callback = function(v)
-        local n = tonumber(v)
-        if not n or n ~= n or n <= 0 or n == math.huge then
-            note("Titles", "Invalid roll delay")
-            return
+do
+    local busy = false
+    titles:CreateButton({
+        name = "Instant Roll",
+        callback = function()
+            if not running or busy then return end
+            busy = true
+            local ok, err = pcall(function()
+                local remote = RS:FindFirstChild("TitleFunction")
+                local module = RS:FindFirstChild("TitleConfig")
+                local gui = player.PlayerGui:FindFirstChild("TitlesUI")
+                local label = gui and gui:FindFirstChild("ResultName", true)
+                if not remote or not module or not label then
+                    note("Titles", "Title interface unavailable")
+                    return
+                end
+                local config = require(module)
+                local started = os.clock()
+                local result = remote:InvokeServer("Roll", "base")
+                if type(result) ~= "table" or not result.rolled then
+                    note("Titles", "Roll failed or rejected")
+                    return
+                end
+                local title = config.BY_ID[result.rolled]
+                label.Text = title and (title.name or title.Name)
+                    or ("Title #" .. tostring(result.rolled))
+                note("Titles", "Rolled: " .. label.Text)
+                print("[TITLE] New:", tostring(result.isNew))
+                print("[TITLE] Total time:", math.round((os.clock() - started) * 1000), "ms")
+            end)
+            busy = false
+            if not ok then note("Titles", tostring(err)) end
         end
-        Config.TitleRollDelay = n
-        note("Titles", "Roll delay: " .. n .. "s")
-    end
-})
-titles:CreateButton({
-    name = "Title Controller Status",
-    callback = function()
-        note("Titles", "Menu only: authorized roll controller not connected")
-    end
-})
+    })
+end
 
 --------------------------------------------------
 -- TELEPORT
