@@ -34,3 +34,17 @@ end)
 if not success then
     warn("[NEXUS] Loading failed:", err)
 end
+
+--------------------------------------------------
+-- TELEPORT RELOAD
+--------------------------------------------------
+
+if queue_on_teleport then
+    queue_on_teleport([[
+        loadstring(game:HttpGet("https://github.com/Sorvexis94/NexusHub/raw/refs/heads/main/Loader.lua"))()
+    ]])
+
+    print("[NEXUS] Teleport reload queued")
+else
+    warn("[NEXUS] Teleport reload unavailable")
+end
