@@ -938,7 +938,7 @@ end
 local originalPosition
 local originalCharacter
 
-player.CharacterRemoving:Connect(function(character)
+local characterRemovingConnection = player.CharacterRemoving:Connect(function(character)
     if not running then return end
     cancelMovement()
     if originalCharacter == character then
@@ -1582,6 +1582,36 @@ worlds:CreateButton({
 --------------------------------------------------
 
 toggle(settings, "Debug Logging", "Debug")
+
+-- Close only this session, including an already stopped duplicate.
+settings:CreateButton({
+    name = "Close This Instance",
+    callback = function()
+        running = false
+        stopAll()
+
+        if popConnection then
+            popConnection:Disconnect()
+            popConnection = nil
+        end
+
+        if characterRemovingConnection then
+            characterRemovingConnection:Disconnect()
+            characterRemovingConnection = nil
+        end
+
+        local ok, err = pcall(function()
+            window:Destroy()
+        end)
+
+        if ok then
+            print("[NEXUS] Instance closed")
+        else
+            warn("[NEXUS] Session stopped; window cleanup failed:", err)
+        end
+    end
+})
+
 
 slider(
     settings,
