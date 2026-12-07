@@ -52,6 +52,8 @@ local Config = {
     Daily = false,
     Potions = false,
     AutoPop = false,
+    AutoTitleRoll = false,
+    TitleRollDelay = 0.5,
     PopDelay = 0.15,
 
     UpgradeClick = true,
@@ -119,7 +121,8 @@ local automationKeys = {
     "Spins",
     "Daily",
     "Potions",
-    "AutoPop"
+    "AutoPop",
+    "AutoTitleRoll"
 }
 
 local function stopTweenLoop()
@@ -1042,7 +1045,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click | V8",
+    subtitle = "+1 Power Per Click | V9",
     sidebarLayout = true
 })
 
@@ -1072,6 +1075,7 @@ local rewards = window:CreateTab({
 })
 
 local boosts = window:CreateTab({name = "Boosts"})
+local titles = window:CreateTab({name = "Titles"})
 
 local teleport = window:CreateTab({
     name = "Teleport"
@@ -1370,6 +1374,33 @@ do
         warn("[NEXUS] PopBoostEvt unavailable")
     end
 end
+
+--------------------------------------------------
+-- TITLES (menu controls only)
+--------------------------------------------------
+
+toggle(titles, "Instant Auto Roll", "AutoTitleRoll")
+titles:CreateInput({
+    name = "Roll Delay (seconds)",
+    currentValue = tostring(Config.TitleRollDelay),
+    placeholderText = "0.5",
+    removeTextAfterFocusLost = false,
+    callback = function(v)
+        local n = tonumber(v)
+        if not n or n ~= n or n <= 0 or n == math.huge then
+            note("Titles", "Invalid roll delay")
+            return
+        end
+        Config.TitleRollDelay = n
+        note("Titles", "Roll delay: " .. n .. "s")
+    end
+})
+titles:CreateButton({
+    name = "Title Controller Status",
+    callback = function()
+        note("Titles", "Menu only: authorized roll controller not connected")
+    end
+})
 
 --------------------------------------------------
 -- TELEPORT
@@ -1773,7 +1804,7 @@ _G.NEXUS_POWERCLICK = {
 }
 
 print("================================")
-print("[NEXUS] Power Per Click V8 loaded")
+print("[NEXUS] Power Per Click V9 loaded")
 print("[NEXUS] Fast Rebirth: 150ms")
 print("[NEXUS] World Detection: 1 second")
 print("[NEXUS] Cave mapping: Worlds 1-15 (remote availability checked at runtime)")
