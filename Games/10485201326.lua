@@ -28,6 +28,8 @@ local loopGeneration = 0
 local loopControl
 local movementBusy = false
 local movementGeneration = 0
+local popConnection
+local popGeneration = 0
 local function cancelMovement()
     movementGeneration += 1
     movementBusy = false
@@ -49,6 +51,8 @@ local Config = {
     Spins = false,
     Daily = false,
     Potions = false,
+    AutoPop = false,
+    PopDelay = 0.15,
 
     UpgradeClick = true,
     UpgradeWins = true,
@@ -89,7 +93,10 @@ local State = {
     Activity = "Idle",
     LastAction = "Ready",
     CanRebirth = false,
-    NextRequirement = 0
+    NextRequirement = 0,
+    BubblesPopped = 0,
+    LastBoost = 1,
+    BoostUntil = 0
 }
 
 local CaveRemotes = {
@@ -111,7 +118,8 @@ local automationKeys = {
     "Merge",
     "Spins",
     "Daily",
-    "Potions"
+    "Potions",
+    "AutoPop"
 }
 
 local function stopTweenLoop()
@@ -124,6 +132,7 @@ end
 local function stopAll()
     stopTweenLoop()
     generation += 1
+    popGeneration += 1
 
     for _, key in ipairs(automationKeys) do
         Config[key] = false
@@ -135,6 +144,7 @@ end
 _G.NEXUS_POWERCLICK_STOP = function()
     running = false
     stopAll()
+    if popConnection then popConnection:Disconnect(); popConnection = nil end
 end
 
 local function enabled(key)
@@ -1032,7 +1042,7 @@ local Rayfield = loadstring(
 
 local window = Rayfield:CreateWindow({
     name = "NEXUS HUB",
-    subtitle = "+1 Power Per Click | V7",
+    subtitle = "+1 Power Per Click | V8",
     sidebarLayout = true
 })
 
@@ -1061,6 +1071,8 @@ local rewards = window:CreateTab({
     name = "Rewards"
 })
 
+local boosts = window:CreateTab({name = "Boosts"})
+
 local teleport = window:CreateTab({
     name = "Teleport"
 })
@@ -1080,6 +1092,7 @@ local function toggle(tab, name, key)
 
         callback = function(v)
             Config[key] = v == true
+            if key == "AutoPop" then popGeneration += 1 end
 
             note(
                 name,
@@ -1296,6 +1309,69 @@ toggle(rewards, "Auto Daily Reward", "Daily")
 toggle(rewards, "Auto Use Potions", "Potions")
 
 --------------------------------------------------
+-- BOOSTS
+--------------------------------------------------
+
+toggle(boosts, "Auto Pop Free Bubbles", "AutoPop")
+slider(boosts, "Pop Delay (seconds)", "PopDelay", 0.05, 1, 0.05)
+
+boosts:CreateButton({
+    name = "Print Boost Statistics",
+    callback = function()
+        print("[NEXUS] Bubbles popped:", State.BubblesPopped)
+        print("[NEXUS] Last boost:", State.LastBoost, "x")
+        print("[NEXUS] Remaining seconds:", math.max(0, State.BoostUntil - os.clock()))
+    end
+})
+
+do
+    local remote = RS:FindFirstChild("PopBoostEvt")
+    local pending = {}
+    if _G.NexusAutoPopConnection then
+        pcall(function() _G.NexusAutoPopConnection:Disconnect() end)
+        _G.NexusAutoPopConnection = nil
+    end
+    if remote and remote:IsA("RemoteEvent") then
+        popConnection = remote.OnClientEvent:Connect(function(data)
+            if not running or type(data) ~= "table" or data.kind ~= "free" or data.id == nil then return end
+            local id = data.id
+            if data.type == "show" and enabled("AutoPop") and not pending[id] then
+                local token = popGeneration
+                local entry = {sent = false}
+                pending[id] = entry
+                local life = tonumber(data.life) or 2.8
+                local expires = os.clock() + life
+                task.delay(math.max(life + 5, 5), function()
+                    if pending[id] == entry then pending[id] = nil end
+                end)
+                task.delay(Config.PopDelay, function()
+                    if not enabled("AutoPop") or token ~= popGeneration or os.clock() >= expires or pending[id] ~= entry then return end
+                    entry.sent = true
+                    local ok, err = pcall(function()
+                        remote:FireServer({type = "claim", id = id})
+                    end)
+                    if not ok then
+                        pending[id] = nil
+                        note("AutoPop", tostring(err))
+                    end
+                end)
+            elseif data.type == "popped" then
+                local entry = pending[id]
+                pending[id] = nil
+                if entry and entry.sent then
+                    State.BubblesPopped += 1
+                    State.LastBoost = tonumber(data.mult) or 1
+                    State.BoostUntil = os.clock() + math.max(0, tonumber(data.secs) or 0)
+                    note("AutoPop", "Confirmed " .. tostring(State.LastBoost) .. "x | Total: " .. State.BubblesPopped)
+                end
+            end
+        end)
+    else
+        warn("[NEXUS] PopBoostEvt unavailable")
+    end
+end
+
+--------------------------------------------------
 -- TELEPORT
 --------------------------------------------------
 
@@ -1496,7 +1572,8 @@ settings:CreateButton({
             "SpinWheelFunction",
             "DailyRewardFunction",
             "PotionFunction",
-            "WorldTeleportRemote"
+            "WorldTeleportRemote",
+            "PopBoostEvt"
         }
 
         for world = 1, 15 do
@@ -1696,7 +1773,7 @@ _G.NEXUS_POWERCLICK = {
 }
 
 print("================================")
-print("[NEXUS] Power Per Click V7 loaded")
+print("[NEXUS] Power Per Click V8 loaded")
 print("[NEXUS] Fast Rebirth: 150ms")
 print("[NEXUS] World Detection: 1 second")
 print("[NEXUS] Cave mapping: Worlds 1-15 (remote availability checked at runtime)")
